@@ -1,4 +1,3 @@
-use std::mem::size_of;
 use std::ptr::NonNull;
 
 use crate::constants;
@@ -107,10 +106,10 @@ pub trait AllocHeader: Sized {
     fn new_array(size: ArraySize, size_class: SizeClass, mark: Mark) -> Self;
 
     /// Set the Mark value to "marked"
-    fn mark(&mut self);
+    fn mark(&mut self, value: Mark);
 
     /// Get the current Mark value
-    fn is_marked(&self) -> bool;
+    fn mark_is(&self, value: Mark) -> bool;
 
     /// Get the size class of the object
     fn size_class(&self) -> SizeClass;
@@ -122,15 +121,3 @@ pub trait AllocHeader: Sized {
     fn type_id(&self) -> Self::TypeId;
 }
 // ANCHOR_END: DefAllocHeader
-
-/// Return the allocated size of an object as it's size_of::<T>() value rounded
-/// up to a double-word boundary
-///
-/// TODO this isn't correctly implemented, as aligning the object to a double-word
-/// boundary while considering header size (which is not known to this libarary
-/// until compile time) means touching numerous bump-allocation code points with
-/// some math and bitwise ops I haven't worked out yet
-pub fn alloc_size_of(object_size: usize) -> usize {
-    let align = size_of::<usize>(); // * 2;
-    (object_size + (align - 1)) & !(align - 1)
-}

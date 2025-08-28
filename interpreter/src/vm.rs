@@ -12,7 +12,10 @@ use crate::function::{Function, Partial};
 use crate::list::List;
 use crate::memory::MutatorView;
 use crate::pair::Pair;
-use crate::safeptr::{CellPtr, MutatorScope, ScopedPtr, TaggedCellPtr, TaggedScopedPtr};
+use crate::pointerops::AsScopedRef;
+use crate::safeptr::{
+    AsScopedPtr, CellPtr, MutatorScope, RefPtr, ScopedPtr, TaggedCellPtr, TaggedScopedPtr,
+};
 use crate::taggedptr::{TaggedPtr, Value};
 
 pub const RETURN_REG: usize = 0;
@@ -43,7 +46,7 @@ pub struct CallFrame {
 
 impl CallFrame {
     /// Instantiate an outer-level call frame at the beginning of the stack
-    pub fn new_main<'guard>(main_fn: ScopedPtr<'guard, Function>) -> CallFrame {
+    pub fn new_main(main_fn: ScopedPtr<'_, Function>) -> CallFrame {
         CallFrame {
             function: CellPtr::new_with(main_fn),
             ip: Cell::new(0),
@@ -53,11 +56,7 @@ impl CallFrame {
 
     /// Instantiate a new stack frame for the given function, beginning execution at the given
     /// instruction pointer and a register window at `base`
-    fn new<'guard>(
-        function: ScopedPtr<'guard, Function>,
-        ip: ArraySize,
-        base: ArraySize,
-    ) -> CallFrame {
+    fn new(function: ScopedPtr<'_, Function>, ip: ArraySize, base: ArraySize) -> CallFrame {
         CallFrame {
             function: CellPtr::new_with(function),
             ip: Cell::new(ip),
@@ -66,7 +65,7 @@ impl CallFrame {
     }
 
     /// Return a string representation of this stack frame
-    fn as_string<'guard>(&self, guard: &'guard dyn MutatorScope) -> String {
+    fn as_string(&self, guard: &'_ dyn MutatorScope) -> String {
         let function = self.function.get(guard);
         format!("in {}", function)
     }
@@ -113,10 +112,10 @@ impl Upvalue {
         &self,
         guard: &'guard dyn MutatorScope,
         stack: ScopedPtr<'guard, List>,
-    ) -> Result<TaggedPtr, RuntimeError> {
+    ) -> Result<TaggedCellPtr, RuntimeError> {
         match self.closed.get() {
-            true => Ok(self.value.get_ptr()),
-            false => Ok(IndexedContainer::get(&*stack, guard, self.location)?.get_ptr()),
+            true => Ok(TaggedCellPtr::new_copy(&self.value)),
+            false => Ok(IndexedContainer::get(&*stack, guard, self.location)?),
         }
     }
 
@@ -126,12 +125,12 @@ impl Upvalue {
         &self,
         guard: &'guard dyn MutatorScope,
         stack: ScopedPtr<'guard, List>,
-        ptr: TaggedPtr,
+        ptr: &TaggedCellPtr,
     ) -> Result<(), RuntimeError> {
         match self.closed.get() {
-            true => self.value.set_to_ptr(ptr),
+            true => self.value.copy_from(guard, ptr),
             false => {
-                IndexedContainer::set(&*stack, guard, self.location, TaggedCellPtr::new_ptr(ptr))?
+                IndexedContainer::set(&*stack, guard, self.location, TaggedCellPtr::new_copy(ptr))?
             }
         };
         Ok(())
@@ -143,8 +142,7 @@ impl Upvalue {
         guard: &'guard dyn MutatorScope,
         stack: ScopedPtr<'guard, List>,
     ) -> Result<(), RuntimeError> {
-        let ptr = IndexedContainer::get(&*stack, guard, self.location)?.get_ptr();
-        self.value.set_to_ptr(ptr);
+        IndexedContainer::get(&*stack, guard, self.location)?.copy_into(guard, &self.value);
         self.closed.set(true);
         Ok(())
     }
@@ -177,18 +175,18 @@ fn env_upvalue_lookup<'guard>(
 // ANCHOR: DefThread
 pub struct Thread {
     /// An array of CallFrames
-    frames: CellPtr<CallFrameList>,
+    frames: RefPtr<CallFrameList>,
     /// An array of pointers any object type
-    stack: CellPtr<List>,
+    stack: RefPtr<List>,
     /// The current stack base pointer
     stack_base: Cell<ArraySize>,
     /// A dict that should only contain Number keys and Upvalue values. This is a mapping of
     /// absolute stack indeces to Upvalue objects where stack values are closed over.
-    upvalues: CellPtr<Dict>,
+    upvalues: RefPtr<Dict>,
     /// A dict that should only contain Symbol keys but any type as values
-    globals: CellPtr<Dict>,
+    globals: RefPtr<Dict>,
     /// The current instruction location
-    instr: CellPtr<InstructionStream>,
+    instr: RefPtr<InstructionStream>,
 }
 // ANCHOR_END: DefThread
 
@@ -216,12 +214,12 @@ impl Thread {
         let instr = InstructionStream::alloc(mem, blank_code)?;
 
         mem.alloc(Thread {
-            frames: CellPtr::new_with(frames),
-            stack: CellPtr::new_with(stack),
+            frames: RefPtr::new_with(frames),
+            stack: RefPtr::new_with(stack),
             stack_base: Cell::new(0),
-            upvalues: CellPtr::new_with(upvalues),
-            globals: CellPtr::new_with(globals),
-            instr: CellPtr::new_with(instr),
+            upvalues: RefPtr::new_with(upvalues),
+            globals: RefPtr::new_with(globals),
+            instr: RefPtr::new_with(instr),
         })
     }
 
@@ -231,11 +229,11 @@ impl Thread {
         guard: &'guard dyn MutatorScope,
         location: ArraySize,
     ) -> Result<(TaggedScopedPtr<'guard>, ScopedPtr<'guard, Upvalue>), RuntimeError> {
-        let upvalues = self.upvalues.get(guard);
+        let upvalues = self.upvalues.scoped_ptr(guard);
 
         // Convert the location integer to a TaggedScopedPtr for passing
         // into the Thread's upvalues Dict
-        let location_ptr = TaggedScopedPtr::new(guard, TaggedPtr::number(location as isize));
+        let location_ptr = TaggedScopedPtr::number(guard, location as isize);
 
         // Lookup upvalue in upvalues dict
         match upvalues.lookup(guard, location_ptr) {
@@ -260,10 +258,10 @@ impl Thread {
         match self.upvalue_lookup(mem, location) {
             Ok(v) => Ok(v),
             Err(_) => {
-                let upvalues = self.upvalues.get(mem);
+                let upvalues = self.upvalues.scoped_ptr(mem);
                 let upvalue = Upvalue::alloc(mem, location)?;
 
-                let location_ptr = TaggedScopedPtr::new(mem, TaggedPtr::number(location as isize));
+                let location_ptr = TaggedScopedPtr::number(mem, location as isize);
                 upvalues.assoc(mem, location_ptr, upvalue.as_tagged(mem))?;
 
                 Ok((location_ptr, upvalue))
@@ -279,13 +277,13 @@ impl Thread {
     ) -> Result<EvalStatus<'guard>, RuntimeError> {
         // TODO not all these locals are required in every opcode - optimize and get them only
         // where needed
-        let frames = self.frames.get(mem);
-        let stack = self.stack.get(mem);
-        let globals = self.globals.get(mem);
-        let instr = self.instr.get(mem);
+        let frames = self.frames.scoped_ptr(mem);
+        let stack = self.stack.scoped_ptr(mem);
+        let globals = self.globals.scoped_ptr(mem);
+        let instr = self.instr.scoped_ptr(mem);
 
-        // Establish a 256-register window into the stack from the stack base
-        stack.access_slice(mem, |full_stack| {
+        // Establish a 256-register window into the stack from the stack base.
+        let status = stack.access_slice(mem, |full_stack| {
             let stack_base = self.stack_base.get() as usize;
             let window = &mut full_stack[stack_base..stack_base + 256];
 
@@ -302,8 +300,7 @@ impl Thread {
                 // If the call frame stack is empty, the program completed.
                 Opcode::Return { reg } => {
                     // write the return value to register 0
-                    let result = window[reg as usize].get_ptr();
-                    window[RETURN_REG].set_to_ptr(result);
+                    window[RETURN_REG].copy_from(mem, &window[reg as usize]);
 
                     // remove this function's stack frame
                     frames.pop(mem)?;
@@ -322,7 +319,7 @@ impl Thread {
                 // Load a literal into a register from the function literals array
                 Opcode::LoadLiteral { dest, literal_id } => {
                     let literal_ptr = instr.get_literal(mem, literal_id)?;
-                    window[dest as usize].set_to_ptr(literal_ptr);
+                    window[dest as usize].set_to_ptr(mem, literal_ptr);
                 }
 
                 // Evaluate whether the `test` register contains `nil` - if so, set the `dest`
@@ -354,7 +351,7 @@ impl Thread {
                     let reg_val = window[reg as usize].get(mem);
 
                     match *reg_val {
-                        Value::Pair(p) => window[dest as usize].set_to_ptr(p.first.get_ptr()),
+                        Value::Pair(p) => window[dest as usize].copy_from(mem, &p.first),
                         Value::Nil => window[dest as usize].set_to_nil(),
                         _ => return Err(err_eval("Parameter to FirstOfPair is not a list")),
                     }
@@ -365,7 +362,7 @@ impl Thread {
                     let reg_val = window[reg as usize].get(mem);
 
                     match *reg_val {
-                        Value::Pair(p) => window[dest as usize].set_to_ptr(p.second.get_ptr()),
+                        Value::Pair(p) => window[dest as usize].copy_from(mem, &p.second),
                         Value::Nil => window[dest as usize].set_to_nil(),
                         _ => return Err(err_eval("Parameter to SecondOfPair is not a list")),
                     }
@@ -373,12 +370,9 @@ impl Thread {
 
                 // CONS - create a Pair, pointing to `reg1` and `reg2`
                 Opcode::MakePair { dest, reg1, reg2 } => {
-                    let reg1_val = window[reg1 as usize].get_ptr();
-                    let reg2_val = window[reg2 as usize].get_ptr();
-
                     let new_pair = Pair::new();
-                    new_pair.first.set_to_ptr(reg1_val);
-                    new_pair.second.set_to_ptr(reg2_val);
+                    new_pair.first.copy_from(mem, &window[reg1 as usize]);
+                    new_pair.second.copy_from(mem, &window[reg2 as usize]);
 
                     window[dest as usize].set(mem.alloc_tagged(new_pair)?);
                 }
@@ -387,8 +381,8 @@ impl Thread {
                 // to the symbol "true"
                 Opcode::IsIdentical { dest, test1, test2 } => {
                     // compare raw pointers - identity comparison
-                    let test1_val = window[test1 as usize].get_ptr();
-                    let test2_val = window[test2 as usize].get_ptr();
+                    let test1_val = window[test1 as usize].get_ptr(mem);
+                    let test2_val = window[test2 as usize].get_ptr(mem);
 
                     if test1_val == test2_val {
                         window[dest as usize].set(mem.lookup_sym("true"));
@@ -432,7 +426,7 @@ impl Thread {
                 // Set the register `dest` to the inline integer literal
                 Opcode::LoadInteger { dest, integer } => {
                     let tagged_ptr = TaggedPtr::literal_integer(integer);
-                    window[dest as usize].set_to_ptr(tagged_ptr);
+                    window[dest as usize].set_to_ptr(mem, tagged_ptr);
                 }
 
                 // Lookup a global binding and put it in the register `dest`
@@ -503,14 +497,11 @@ impl Thread {
 
                         // Update the instruction stream to point to the new function
                         let code = function.code(mem);
-                        self.stack_base.set(new_stack_base);
                         instr.switch_frame(code, 0);
 
-                        // Ensure the stack has 256 registers allocated
-                        // TODO reset to nil to avoid accidental leakage of previous call values
-                        // TODO Ruh-roh we shouldn't be able to modify the stack size from
-                        // within an access_slice() call :grimace:
-                        stack.fill(mem, new_stack_base + 256, mem.nil())?;
+                        // stack_base has changed and the next function will expect 256 registers.
+                        // See end of function for expansion of stack backing array.
+                        self.stack_base.set(new_stack_base);
 
                         Ok(())
                     };
@@ -554,8 +545,7 @@ impl Thread {
 
                             if arg_count == 0 && arity > 0 {
                                 // Partial is unchanged, no args added, copy directly to dest
-                                window[dest as usize]
-                                    .set_to_ptr(window[function as usize].get_ptr());
+                                window[dest as usize].copy_from(mem, &window[function as usize]);
                                 return Ok(EvalStatus::Pending);
                             } else if arg_count < arity {
                                 // Too few args, bake a new Partial from the existing one, adding the new
@@ -666,30 +656,46 @@ impl Thread {
                 }
 
                 // TODO
-                Opcode::Add { dest, reg1, reg2 } => unimplemented!(),
+                Opcode::Add {
+                    dest: _,
+                    reg1: _,
+                    reg2: _,
+                } => unimplemented!(),
 
                 // TODO
-                Opcode::Subtract { dest, left, right } => unimplemented!(),
+                Opcode::Subtract {
+                    dest: _,
+                    left: _,
+                    right: _,
+                } => unimplemented!(),
 
                 // TODO
-                Opcode::Multiply { dest, reg1, reg2 } => unimplemented!(),
+                Opcode::Multiply {
+                    dest: _,
+                    reg1: _,
+                    reg2: _,
+                } => unimplemented!(),
 
                 // TODO
-                Opcode::DivideInteger { dest, num, denom } => unimplemented!(),
+                Opcode::DivideInteger {
+                    dest: _,
+                    num: _,
+                    denom: _,
+                } => unimplemented!(),
 
                 // Follow the indirection of an Upvalue to retrieve the value, copy the value to a
                 // local register
                 Opcode::GetUpvalue { dest, src } => {
                     let closure_env = window[ENV_REG].get(mem);
                     let upvalue = env_upvalue_lookup(mem, closure_env, src)?;
-                    window[dest as usize].set_to_ptr(upvalue.get(mem, stack)?);
+                    window[dest as usize].copy_from(mem, &upvalue.get(mem, stack)?);
                 }
 
                 // Follow the indirection of an Upvalue to set the value from a local register
                 Opcode::SetUpvalue { dest, src } => {
                     let closure_env = window[ENV_REG].get(mem);
                     let upvalue = env_upvalue_lookup(mem, closure_env, dest)?;
-                    upvalue.set(mem, stack, window[src as usize].get_ptr())?;
+                    upvalue.set(mem, stack, &window[src as usize])?;
                 }
 
                 // Move up to 3 stack register values to the Upvalue objects referring to them
@@ -703,40 +709,86 @@ impl Thread {
                             let (location_ptr, upvalue) = self.upvalue_lookup(mem, location)?;
                             // close it and unanchor from the Thread
                             upvalue.close(mem, stack)?;
-                            self.upvalues.get(mem).dissoc(mem, location_ptr)?;
+                            self.upvalues.scoped_ref(mem).dissoc(mem, location_ptr)?;
                         }
                     }
                 }
             }
 
             Ok(EvalStatus::Pending)
-        })
+        });
+
+        // Expand stack if necessary. This will be a no-op unless stack_base has changed
+        let stack_base = self.stack_base.get();
+        stack.fill(mem, stack_base + 256, mem.nil())?;
+
+        status
     }
 
-    /// Given ByteCode, execute up to max_instr more instructions
-    fn vm_eval_stream<'guard>(
+    /// Execute a Function completely.
+    /// The given function must take no arguments.
+    /// Returns the result.
+    pub fn exec<'guard>(
         &self,
         mem: &'guard MutatorView,
-        code: ScopedPtr<'guard, ByteCode>,
-        max_instr: ArraySize,
-    ) -> Result<EvalStatus<'guard>, RuntimeError> {
-        let instr = self.instr.get(mem);
-        // TODO this is broken logic, this function shouldn't switch back to this code object every
-        // time it is called
+        function: ScopedPtr<'guard, Function>,
+    ) -> Result<TaggedScopedPtr<'guard>, RuntimeError> {
+        let mut status = EvalStatus::Pending;
+
+        let frames = self.frames.scoped_ref(mem);
+        frames.push(mem, CallFrame::new_main(function))?;
+
+        let code = function.code(mem);
+        let instr = self.instr.scoped_ref(mem);
         instr.switch_frame(code, 0);
 
+        while status == EvalStatus::Pending {
+            status = self.continue_exec(mem, 1024)?;
+            if let EvalStatus::Return(value) = status {
+                return Ok(value);
+            }
+        }
+
+        Err(err_eval("Unexpected end of evaluation"))
+    }
+
+    /// Start executution of a Function.
+    /// The given function must take no arguments.
+    /// Returns the result.
+    pub fn start_exec<'guard>(
+        &self,
+        mem: &'guard MutatorView,
+        function: ScopedPtr<'guard, Function>,
+    ) -> Result<EvalStatus<'guard>, RuntimeError> {
+        let frames = self.frames.scoped_ref(mem);
+        frames.push(mem, CallFrame::new_main(function))?;
+
+        let code = function.code(mem);
+        let instr = self.instr.scoped_ref(mem);
+        instr.switch_frame(code, 0);
+
+        self.continue_exec(mem, 1024)
+    }
+
+    /// Execute up to max_instr more instructions
+    pub fn continue_exec<'guard>(
+        &self,
+        mem: &'guard MutatorView,
+        max_instr: ArraySize,
+    ) -> Result<EvalStatus<'guard>, RuntimeError> {
         for _ in 0..max_instr {
             match self.eval_next_instr(mem) {
                 // Evaluation paused or completed without error
-                Ok(exit_cond) => match exit_cond {
-                    EvalStatus::Return(value) => return Ok(EvalStatus::Return(value)),
-                    _ => (),
-                },
+                Ok(exit_cond) => {
+                    if let EvalStatus::Return(value) = exit_cond {
+                        return Ok(EvalStatus::Return(value));
+                    }
+                }
 
                 // Evaluation hit an error
                 Err(rt_error) => {
                     // unwind the stack, printing a trace
-                    let frames = self.frames.get(mem);
+                    let frames = self.frames.scoped_ref(mem);
 
                     // Print a stack trace if the error is multiple call frames deep
                     frames.access_slice(mem, |window| {
@@ -759,30 +811,5 @@ impl Thread {
         }
 
         Ok(EvalStatus::Pending)
-    }
-
-    /// Evaluate a Function completely, returning the result. The Function passed in should expect
-    /// no arguments.
-    pub fn quick_vm_eval<'guard>(
-        &self,
-        mem: &'guard MutatorView,
-        function: ScopedPtr<'guard, Function>,
-    ) -> Result<TaggedScopedPtr<'guard>, RuntimeError> {
-        let mut status = EvalStatus::Pending;
-
-        let frames = self.frames.get(mem);
-        frames.push(mem, CallFrame::new_main(function))?;
-
-        let code = function.code(mem);
-
-        while status == EvalStatus::Pending {
-            status = self.vm_eval_stream(mem, code, 1024)?;
-            match status {
-                EvalStatus::Return(value) => return Ok(value),
-                _ => (),
-            }
-        }
-
-        Err(err_eval("Unexpected end of evaluation"))
     }
 }

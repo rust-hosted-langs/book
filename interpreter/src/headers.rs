@@ -1,6 +1,6 @@
 /// Defines an `ObjectHeader` type to immediately preceed each heap allocated
 /// object, which also contains a type tag but with space for many more types.
-use stickyimmix::{
+use immixcons::{
     AllocHeader, AllocObject, AllocRaw, AllocTypeId, ArraySize, Mark, RawPtr, SizeClass,
 };
 
@@ -115,16 +115,16 @@ impl AllocHeader for ObjectHeader {
             mark,
             size_class,
             type_id: TypeList::ArrayBackingBytes,
-            size_bytes: size as u32,
+            size_bytes: size,
         }
     }
 
-    fn mark(&mut self) {
-        self.mark = Mark::Marked;
+    fn mark(&mut self, value: Mark) {
+        self.mark = value;
     }
 
-    fn is_marked(&self) -> bool {
-        self.mark == Mark::Marked
+    fn mark_is(&self, value: Mark) -> bool {
+        self.mark == value
     }
 
     fn size_class(&self) -> SizeClass {

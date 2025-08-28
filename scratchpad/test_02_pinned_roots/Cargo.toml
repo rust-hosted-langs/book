@@ -1,0 +1,10 @@
+[package]
+name = "test7"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+debug = true

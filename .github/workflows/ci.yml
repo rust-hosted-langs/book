@@ -12,21 +12,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
-      - name: Install stable toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
+      - name: Use latest stable
+        run: rustup update stable
 
       - name: Cargo fmt check blockalloc
         working-directory: ./blockalloc
         run: cargo fmt --all -- --check
 
-      - name: Cargo fmt check stickyimmix
-        working-directory: ./stickyimmix
+      - name: Cargo fmt check immixcons
+        working-directory: ./immixcons
         run: cargo fmt --all -- --check
 
       - name: Cargo fmt check interpreter
@@ -37,8 +33,8 @@ jobs:
         working-directory: ./blockalloc
         run: cargo test
 
-      - name: Cargo test stickyimmix
-        working-directory: ./stickyimmix
+      - name: Cargo test immixcons
+        working-directory: ./immixcons
         run: cargo test
 
       - name: Cargo test interpreter

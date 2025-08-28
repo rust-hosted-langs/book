@@ -18,7 +18,7 @@ struct PairList<'guard> {
 
 impl<'guard> PairList<'guard> {
     /// Create a new empty list
-    fn open(_guard: &'guard dyn MutatorScope) -> PairList {
+    fn open(_guard: &'guard dyn MutatorScope) -> PairList<'guard> {
         PairList {
             head: TaggedCellPtr::new_nil(),
             tail: TaggedCellPtr::new_nil(),
@@ -51,7 +51,7 @@ impl<'guard> PairList<'guard> {
             pair.set_first_source_code_pos(pos);
 
             self.head.set(mem.alloc_tagged(pair)?);
-            self.tail.copy_from(&self.head);
+            self.tail.copy_from(mem, &self.head);
         }
 
         Ok(())
@@ -90,12 +90,12 @@ impl<'guard> PairList<'guard> {
 // If a list token is:
 //  * a Dot, it must be followed by an s-expression and a CloseParen
 //
-fn parse_list<'guard, 'i, I: 'i>(
+fn parse_list<'guard, 'i, I>(
     mem: &'guard MutatorView,
     tokens: &mut Peekable<I>,
 ) -> Result<TaggedScopedPtr<'guard>, RuntimeError>
 where
-    I: Iterator<Item = &'i Token>,
+    I: 'i + Iterator<Item = &'i Token>,
 {
     use self::TokenType::*;
 
@@ -195,12 +195,12 @@ where
 //  * symbol
 //  * or a list
 //
-fn parse_sexpr<'guard, 'i, I: 'i>(
+fn parse_sexpr<'guard, 'i, I>(
     mem: &'guard MutatorView,
     tokens: &mut Peekable<I>,
 ) -> Result<TaggedScopedPtr<'guard>, RuntimeError>
 where
-    I: Iterator<Item = &'i Token>,
+    I: 'i + Iterator<Item = &'i Token>,
 {
     use self::TokenType::*;
 
@@ -281,35 +281,19 @@ pub fn parse<'guard>(
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::memory::{Memory, Mutator, MutatorView};
+    use crate::memory::Memory;
     use crate::printer::print;
 
     fn check(input: &str, expect: &str) {
         let mem = Memory::new();
+        mem.enter(|mem| {
+            let ast = parse(mem, input)?;
+            println!("expect: {}\ngot:    {}\ndebug:  {:?}", expect, &ast, *ast);
+            assert!(print(*ast) == expect);
 
-        struct Test<'a> {
-            input: &'a str,
-            expect: &'a str,
-        }
-
-        impl<'a> Mutator for Test<'a> {
-            type Input = (); // not convenient to pass &str as Input as Output because of the lifetime
-            type Output = ();
-
-            fn run(&self, mem: &MutatorView, _: Self::Input) -> Result<Self::Output, RuntimeError> {
-                let ast = parse(mem, self.input)?;
-                println!(
-                    "expect: {}\ngot:    {}\ndebug:  {:?}",
-                    &self.expect, &ast, *ast
-                );
-                assert!(print(*ast) == self.expect);
-
-                Ok(())
-            }
-        }
-
-        let test = Test { input, expect };
-        mem.mutate(&test, ()).unwrap();
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

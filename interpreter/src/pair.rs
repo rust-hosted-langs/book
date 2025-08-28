@@ -51,7 +51,7 @@ impl Pair {
 
     /// Set Pair.second to the given value
     // ANCHOR: DefPairDot
-    pub fn dot<'guard>(&self, value: TaggedScopedPtr<'guard>) {
+    pub fn dot(&self, value: TaggedScopedPtr<'_>) {
         self.second.set(value);
     }
     // ANCHOR_END: DefPairDot
@@ -66,11 +66,7 @@ impl Pair {
 }
 
 impl Print for Pair {
-    fn print<'guard>(
-        &self,
-        guard: &'guard dyn MutatorScope,
-        f: &mut fmt::Formatter,
-    ) -> fmt::Result {
+    fn print(&self, guard: &'_ dyn MutatorScope, f: &mut fmt::Formatter) -> fmt::Result {
         let mut tail = ScopedPtr::new(guard, self);
 
         write!(f, "({}", tail.first.get(guard))?;
@@ -91,11 +87,7 @@ impl Print for Pair {
     }
 
     // In debug print, use dot notation
-    fn debug<'guard>(
-        &self,
-        guard: &'guard dyn MutatorScope,
-        f: &mut fmt::Formatter,
-    ) -> fmt::Result {
+    fn debug(&self, guard: &'_ dyn MutatorScope, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
             "({:?} . {:?})",
@@ -225,27 +217,11 @@ pub fn values_from_3_pairs<'guard>(
 mod test {
     use super::*;
     use crate::error::RuntimeError;
-    use crate::memory::{Memory, Mutator, MutatorView};
+    use crate::memory::{Memory, MutatorView};
 
     fn test_helper(test_fn: fn(&MutatorView) -> Result<(), RuntimeError>) {
         let mem = Memory::new();
-
-        struct Test {}
-        impl Mutator for Test {
-            type Input = fn(&MutatorView) -> Result<(), RuntimeError>;
-            type Output = ();
-
-            fn run(
-                &self,
-                mem: &MutatorView,
-                test_fn: Self::Input,
-            ) -> Result<Self::Output, RuntimeError> {
-                test_fn(mem)
-            }
-        }
-
-        let test = Test {};
-        mem.mutate(&test, test_fn).unwrap();
+        mem.enter(test_fn).unwrap();
     }
 
     #[test]

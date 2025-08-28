@@ -2,11 +2,11 @@
 ///
 /// Defines Stack, Heap and Memory types, and a MemoryView type that gives a mutator a safe
 /// view into the stack and heap.
-use stickyimmix::{AllocObject, AllocRaw, ArraySize, RawPtr, StickyImmixHeap};
+use immixcons::{AllocObject, AllocRaw, ArraySize, RawPtr, StickyImmixHeap};
 
 use crate::error::RuntimeError;
 use crate::headers::{ObjectHeader, TypeList};
-use crate::pointerops::ScopedRef;
+use crate::pointerops::AsScopedRef;
 use crate::safeptr::{MutatorScope, ScopedPtr, TaggedScopedPtr};
 use crate::symbolmap::SymbolMap;
 use crate::taggedptr::{FatPtr, TaggedPtr};
@@ -29,7 +29,7 @@ impl<'memory> MutatorView<'memory> {
     /// Get a Symbol pointer from its name
     // ANCHOR: DefMutatorViewLookupSym
     pub fn lookup_sym(&self, name: &str) -> TaggedScopedPtr<'_> {
-        TaggedScopedPtr::new(self, self.heap.lookup_sym(name))
+        unsafe { TaggedScopedPtr::new(self, self.heap.lookup_sym(name)) }
     }
     // ANCHOR_END: DefMutatorViewLookupSym
 
@@ -53,7 +53,7 @@ impl<'memory> MutatorView<'memory> {
         FatPtr: From<RawPtr<T>>,
         T: AllocObject<TypeList>,
     {
-        Ok(TaggedScopedPtr::new(self, self.heap.alloc_tagged(object)?))
+        Ok(unsafe { TaggedScopedPtr::new(self, self.heap.alloc_tagged(object)?) })
     }
     // ANCHOR_END: DefMutatorViewAllocTagged
 
@@ -64,11 +64,11 @@ impl<'memory> MutatorView<'memory> {
 
     /// Return a nil-initialized runtime-tagged pointer
     pub fn nil(&self) -> TaggedScopedPtr<'_> {
-        TaggedScopedPtr::new(self, TaggedPtr::nil())
+        TaggedScopedPtr::nil(self)
     }
 }
 
-impl<'memory> MutatorScope for MutatorView<'memory> {}
+impl MutatorScope for MutatorView<'_> {}
 
 /// The heap implementation
 // ANCHOR: DefHeapStorage
@@ -137,24 +137,15 @@ impl Memory {
         Memory { heap: Heap::new() }
     }
 
-    /// Run a mutator process
-    // ANCHOR: DefMemoryMutate
-    pub fn mutate<M: Mutator>(&self, m: &M, input: M::Input) -> Result<M::Output, RuntimeError> {
-        let mut guard = MutatorView::new(self);
-        m.run(&mut guard, input)
+    /// Enter a scope within which memory can be accessed.
+    /// Nothing should escape from this scope.
+    // ANCHOR: DefMemoryEnter
+    pub fn enter<F>(&self, f: F) -> Result<(), RuntimeError>
+    where
+        F: Fn(&MutatorView) -> Result<(), RuntimeError>,
+    {
+        let guard = MutatorView::new(self);
+        f(&guard)
     }
-    // ANCHOR_END: DefMemoryMutate
+    // ANCHOR_END: DefMemoryEnter
 }
-
-/// Defines the interface a heap-mutating type must use to be allowed access to the heap
-// ANCHOR: DefMutator
-pub trait Mutator: Sized {
-    type Input;
-    type Output;
-
-    fn run(&self, mem: &MutatorView, input: Self::Input) -> Result<Self::Output, RuntimeError>;
-
-    // TODO
-    // function to return iterator that iterates over roots
-}
-// ANCHOR_END: DefMutator
