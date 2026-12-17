@@ -48,6 +48,9 @@ Each project contains unit tests that can be run by:
 cargo test
 ```
 
+See `TESTING.md` for the heap test strategy, comparative approaches from
+other languages, and the recommended layered verification plan.
+
 ## Code style
 
 Standard rustfmt rules apply universally.

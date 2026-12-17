@@ -38,6 +38,7 @@ impl BlockBumpPtr {
     }
 
     /// Attach to an existing Block, making no modifications
+    #[allow(unused)]
     pub fn attach(block: BlockHandle) -> BlockBumpPtr {
         let meta = block.get_meta();
         let cursor = block.offset(constants::BLOCK_CAPACITY);

@@ -2,6 +2,7 @@ mod allocator;
 mod blockmeta;
 mod bumpblock;
 mod constants;
+mod error;
 mod heap;
 mod histogram;
 mod rawptr;
@@ -14,6 +15,7 @@ pub use crate::allocator::{
     TraceVisitor,
 };
 
+pub use crate::error::HeapError;
 pub use crate::heap::ImmixConsHeap;
 pub use crate::rawptr::RawPtr;
 pub use crate::stack::SystemStackInfo;

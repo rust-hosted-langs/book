@@ -41,25 +41,46 @@ impl BlockMeta {
         }
     }
 
-    fn as_block_mark(&mut self) -> &mut u8 {
+    fn as_block_mark(&self) -> &u8 {
+        // Use the last byte of the block because no object will occupy the line
+        // associated with this: it's the mark bits.
+        unsafe { self.lines.add(constants::LINE_COUNT - 1).as_ref() }
+    }
+
+    fn as_block_mark_mut(&mut self) -> &mut u8 {
         // Use the last byte of the block because no object will occupy the line
         // associated with this: it's the mark bits.
         unsafe { self.lines.add(constants::LINE_COUNT - 1).as_mut() }
     }
 
-    fn as_line_mark(&mut self, line: usize) -> &mut u8 {
+    fn as_line_mark(&self, line: usize) -> &u8 {
+        debug_assert!(line < constants::LINE_COUNT);
+        unsafe { self.lines.add(line).as_ref() }
+    }
+
+    fn as_line_mark_mut(&mut self, line: usize) -> &mut u8 {
         debug_assert!(line < constants::LINE_COUNT);
         unsafe { self.lines.add(line).as_mut() }
     }
 
+    /// Check a line mark status
+    pub fn is_line_marked(&self, index: usize) -> bool {
+        *self.as_line_mark(index) == 1
+    }
+
     /// Mark the indexed line
     pub fn mark_line(&mut self, index: usize) {
-        *self.as_line_mark(index) = 1;
+        *self.as_line_mark_mut(index) = 1;
     }
 
     /// Indicate the entire block as marked
     pub fn mark_block(&mut self) {
-        *self.as_block_mark() = 1
+        *self.as_block_mark_mut() = 1
+    }
+
+    /// Check the block mark status
+    pub fn is_block_marked(&self) -> bool {
+        *self.as_block_mark() == 1
     }
 
     /// Reset all mark flags to unmarked.
@@ -505,7 +526,7 @@ mod tests {
 
         // Mutating with attached meta should affect the original meta
         meta2.mark_line(8);
-        assert_eq!(*meta1.as_line_mark(8), 1);
+        assert_eq!(*meta1.as_line_mark_mut(8), 1);
 
         // Reset via attached meta clears both line and object map
         meta2.reset();

@@ -5,6 +5,7 @@ use std::mem::size_of;
 use std::ptr::{NonNull, write};
 use std::slice::from_raw_parts_mut;
 
+use crate::HeapError;
 use crate::allocator::{
     AllocError, AllocHeader, AllocObject, AllocRaw, ArraySize, Mark, SizeClass, TraceVisitor,
 };
@@ -299,6 +300,20 @@ impl BlockList {
     }
 }
 
+/// Internal heap information for monitoring.
+#[allow(dead_code)]
+pub struct HeapInfo {
+    blocks: Vec<usize>,
+    block_size: usize,
+    block_capacity: usize,
+    block_line_offset: usize,
+    block_line_count: usize,
+    block_line_size: usize,
+    block_object_map_offset: usize,
+    block_object_map_size: usize,
+    block_object_map_byes_per_line: usize,
+}
+
 /// A type that implements `AllocRaw` to provide a low-level heap interface.
 /// Does not allocate internally on initialization.
 // ANCHOR: DefStickyImmixHeap
@@ -352,6 +367,116 @@ impl<H: AllocHeader> ImmixConsHeap<H> {
         }
 
         false
+    }
+
+    /// Return information about the heap instance that is useful for debugging
+    #[allow(unused)]
+    pub fn heap_info(&self) -> HeapInfo {
+        let blocks = unsafe { &mut *self.blocks.get() };
+        let block_addrs = blocks.all_blocks.keys().map(|p| *p).collect();
+        HeapInfo {
+            blocks: block_addrs,
+            block_size: constants::BLOCK_SIZE,
+            block_capacity: constants::BLOCK_CAPACITY,
+            block_line_offset: constants::LINE_MARK_START,
+            block_line_count: constants::LINE_COUNT,
+            block_line_size: constants::LINE_SIZE,
+            block_object_map_offset: constants::OBJECT_MAP_START,
+            block_object_map_size: constants::OBJECT_MAP_SIZE,
+            block_object_map_byes_per_line: constants::OBJECT_MAP_BYTES_PER_LINE,
+        }
+    }
+
+    /// Run a pass across the heap by traversing the object map for each
+    /// block. Does sanity checking on object headers and objects.
+    ///
+    /// The visitor must take RawPtr<> pointers to the header and the
+    /// object. The visitor may validate the header and object content.
+    ///
+    /// If `check_marked` is true, the mark bits will also be checked.
+    /// This isn't always appropriate, usually only immediately after
+    /// a full gc.
+    pub fn verify_heap<F>(&self, visitor: F, check_marked: bool) -> Result<(), HeapError>
+    where
+        F: Fn(RawPtr<H>, RawPtr<()>) -> Result<(), HeapError>,
+    {
+        let blocks = unsafe { &mut *self.blocks.get() };
+
+        // The gc fn always flips this value on completion
+        let marked_color = if self.mark_color.get() == Mark::White {
+            Mark::Black
+        } else {
+            Mark::White
+        };
+
+        for block in blocks.all_blocks.values() {
+            let handle = BlockHandle::new(block);
+            let meta = handle.get_meta();
+
+            let mut block_should_be_marked = false;
+
+            let mut next_object_offset = meta.find_next_object(0);
+            while let Some(object_offset) = next_object_offset {
+                let ptr = block.addr() + object_offset;
+                let header_raw = Self::get_header(RawPtr::new(ptr as *mut ()));
+                let object_raw = Self::get_object(header_raw);
+
+                visitor(header_raw, object_raw)?;
+
+                if check_marked {
+                    unsafe {
+                        assert!(header_raw.as_ref().mark_is(marked_color));
+                    }
+                }
+
+                block_should_be_marked = true;
+
+                next_object_offset =
+                    meta.find_next_object(object_offset + constants::ALLOC_ALIGN_BYTES);
+            }
+
+            if check_marked && block_should_be_marked {
+                assert!(meta.is_block_marked());
+            }
+        }
+        Ok(())
+    }
+
+    /// This function exists only for debug usage. Providing precise
+    /// roots rather than conservative scanning allows for unambiguously
+    /// predictable collector behavior.
+    #[allow(unused)]
+    pub fn gc_with_roots<V: TraceVisitor>(
+        &self,
+        roots: &Vec<usize>,
+        tracer: &mut V,
+    ) -> Result<(), AllocError> {
+        let blocks = unsafe { &mut *self.blocks.get() };
+
+        let mark_color = self.mark_color.get();
+
+        for ptr in roots.iter() {
+            if !unsafe { Self::mark(blocks, *ptr, mark_color) } {
+                tracer.visit(RawPtr::new(*ptr as *const ()));
+            }
+        }
+
+        while let Some(object) = tracer.pop() {
+            if !unsafe { Self::mark(blocks, object.addr(), mark_color) } {
+                tracer.visit(object);
+            }
+        }
+
+        blocks.manage_blocks()?;
+
+        blocks.reset_block_gc_state();
+        if mark_color == Mark::White {
+            self.mark_color.set(Mark::Black);
+        } else {
+            self.mark_color.set(Mark::White);
+        }
+
+        Ok(())
     }
 }
 
@@ -487,7 +612,7 @@ impl<H: AllocHeader> AllocRaw for ImmixConsHeap<H> {
         if mark_color == Mark::White {
             self.mark_color.set(Mark::Black);
         } else {
-            self.mark_color.set(Mark::Black);
+            self.mark_color.set(Mark::White);
         }
 
         Ok(())
@@ -505,10 +630,10 @@ mod tests {
     use std::slice::from_raw_parts;
 
     struct TestHeader {
-        _size_class: SizeClass,
+        size_class: SizeClass,
         mark: Cell<Mark>,
         type_id: TestTypeId,
-        _size_bytes: u32,
+        size_bytes: u32,
     }
 
     #[derive(PartialEq, Copy, Clone)]
@@ -527,19 +652,19 @@ mod tests {
 
         fn new<O: AllocObject<Self::TypeId>>(size: u32, size_class: SizeClass, mark: Mark) -> Self {
             TestHeader {
-                _size_class: size_class,
+                size_class: size_class,
                 mark: Cell::new(mark),
                 type_id: O::TYPE_ID,
-                _size_bytes: size,
+                size_bytes: size,
             }
         }
 
         fn new_array(size: u32, size_class: SizeClass, mark: Mark) -> Self {
             TestHeader {
-                _size_class: size_class,
+                size_class: size_class,
                 mark: Cell::new(mark),
                 type_id: TestTypeId::Array,
-                _size_bytes: size,
+                size_bytes: size,
             }
         }
 
@@ -552,11 +677,11 @@ mod tests {
         }
 
         fn size_class(&self) -> SizeClass {
-            SizeClass::Small
+            self.size_class
         }
 
         fn size(&self) -> u32 {
-            8
+            self.size_bytes
         }
 
         fn type_id(&self) -> TestTypeId {
